@@ -68,20 +68,78 @@ var SigmaCore = (function () {
     return sum(mats, function (m) { return t.seules[m]; });
   }
   /* ---------- règle du premier mois (inscription en cours d'année) ----------
-     Mois de la rentrée (octobre) : inscrit avant le 15 → mois entier ; du 15 au 20 → moitié du mois ; après le 20 → rien ce mois-ci, on commence le mois suivant.
-     Mois suivants : inscrit jusqu'au 20 → mois entier ; après le 20 → on commence le mois suivant.
+     Frais d'inscription (= une mensualité) payés à l'entrée, puis pour le mois de l'inscription :
+     inscrit du 1er au 14 → mois entier ; du 15 au 18 → moitié du mois ; à partir du 19 → rien ce mois-ci, on commence le mois suivant.
      Chaque mois se paie au plus tard le 5 du mois suivant (réglage « jourLimite » de l'appli). */
   function nextMonth(m) { var y = +m.slice(0, 4), mo = +m.slice(5, 7) + 1; if (mo > 12) { mo = 1; y++; } return y + '-' + ('0' + mo).slice(-2); }
   function prevMonth(m) { var y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1; if (mo < 1) { mo = 12; y--; } return y + '-' + ('0' + mo).slice(-2); }
   function planInscription(dateIso, cfg) {
     cfg = cfg || {}; var m = mk(dateIso), debut = mk(cfg.debut || dateIso), day = +String(dateIso).slice(8, 10) || 1;
-    var jm = +(cfg.jourMoitie || 15), jr = +(cfg.jourReport || 20);
+    var jm = +(cfg.jourMoitie || 15), jr = +(cfg.jourReport || 18); // jr = dernier jour où l'on paie encore une partie du mois
     if (m < debut) return { moisDebut: debut, moitie: '' };
     if (day > jr) return { moisDebut: nextMonth(m), moitie: '' };
-    if (m === debut && day >= jm) return { moisDebut: m, moitie: 'oui' };
+    if (day >= jm) return { moisDebut: m, moitie: 'oui' };
     return { moisDebut: m, moitie: '' };
   }
   function dueFor(s, mois) { var t = +s.tarif || 0; return (s.moitie === 'oui' && mois === s.moisDebut) ? Math.round(t / 2) : t; }
+
+  /* ---------- anti-doublons des paiements ----------
+     Un paiement porte sur UNE ligne : les frais d'inscription ('insc') ou la mensualité d'un mois ('2026-12').
+     Sur une ligne, on ne peut jamais encaisser ni valider plus que ce qui est dû. */
+  var INSC_TAG = '[Inscription]';
+  function isInscPay(p) { return p.type === 'inscription' || String(p.note || '').indexOf(INSC_TAG) === 0; }
+  function payLine(p) { return isInscPay(p) ? 'insc' : p.mois; }
+  function lineDue(s, line) {
+    if (!s) return 0;
+    if (line === 'insc') return +s.tarif || 0;
+    if (s.moisDebut && line < s.moisDebut) return 0;
+    return dueFor(s, line);
+  }
+  function lineTotals(pays, studentId, line, exceptId) {
+    var l = (pays || []).filter(function (p) { return p.studentId === studentId && p.id !== exceptId && payLine(p) === line; });
+    return { valide: sum(l.filter(function (p) { return !p.statut || p.statut === 'valide'; }), function (p) { return p.montant; }),
+      attente: sum(l.filter(function (p) { return p.statut === 'a_valider'; }), function (p) { return p.montant; }) };
+  }
+  function refKey(r) { return String(r || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+  // Même référence Wave / OM déjà utilisée sur la même ligne, ou par un autre élève (un transfert peut couvrir deux mois du même élève)
+  function refTaken(pays, p) {
+    var k = refKey(p.ref); if (k.length < 4) return null;
+    return (pays || []).filter(function (x) { return x.id !== p.id && x.statut !== 'rejete' && refKey(x.ref) === k && (payLine(x) === payLine(p) || x.studentId !== p.studentId); })[0] || null;
+  }
+  function lineName(line) { return line === 'insc' ? "les frais d'inscription" : 'ce mois'; }
+  // Contrôle commun (déclaration de l'élève, encaissement, validation) : renvoie un message d'erreur ou ''
+  function payProblem(pays, s, p, forValidation) {
+    var line = payLine(p), due = lineDue(s, line), t = lineTotals(pays, p.studentId, line, p.id), m = +p.montant || 0;
+    if (!forValidation && refTaken(pays, p)) return 'Cette référence de transaction est déjà enregistrée : ce paiement existe déjà.';
+    if (due <= 0) return line === 'insc' ? "Pas de frais d'inscription à payer." : "Rien à payer pour ce mois (inscription à partir du 19) : c'est le mois suivant.";
+    if (t.valide >= due) return (line === 'insc' ? "Les frais d'inscription sont déjà payés" : 'Ce mois est déjà payé') + (forValidation ? " : cette déclaration est un doublon, rejetez-la." : '.');
+    if (forValidation) return '';
+    if (t.attente > 0) return 'Un paiement pour ' + lineName(line) + ' attend déjà validation : validez-le (ou rejetez-le) au lieu d\'en enregistrer un 2e.';
+    if (t.valide + m > due) return 'Montant trop élevé : il reste ' + (due - t.valide) + ' F pour ' + lineName(line) + '. Pour plusieurs mois, un paiement par mois.';
+    return '';
+  }
+  /* Doublons déjà enregistrés, à corriger depuis l'onglet Paiements */
+  function doublons(d) {
+    var out = [], pays = (d.payments || []).filter(function (p) { return p.statut !== 'rejete'; });
+    var studs = {}; (d.students || []).forEach(function (s) { studs[s.id] = s; });
+    var byRef = {};
+    pays.forEach(function (p) { var k = refKey(p.ref); if (k.length >= 4) (byRef[k] = byRef[k] || []).push(p); });
+    Object.keys(byRef).forEach(function (k) {
+      var l = byRef[k], bad = l.some(function (p, i) { return l.some(function (q, j) { return j > i && (payLine(q) === payLine(p) || q.studentId !== p.studentId); }); });
+      if (bad) out.push({ type: 'ref', ref: k, ids: l.map(function (p) { return p.id; }), msg: 'La même référence ' + k + ' est enregistrée ' + l.length + ' fois.' });
+    });
+    var byL = {};
+    pays.forEach(function (p) { var key = p.studentId + '|' + payLine(p); (byL[key] = byL[key] || []).push(p); });
+    Object.keys(byL).forEach(function (key) {
+      var l = byL[key], s = studs[l[0].studentId]; if (!s) return;
+      var line = payLine(l[0]), due = lineDue(s, line);
+      var val = sum(l.filter(function (p) { return !p.statut || p.statut === 'valide'; }), function (p) { return p.montant; });
+      var att = l.filter(function (p) { return p.statut === 'a_valider'; });
+      if (val > due && l.length > 1) out.push({ type: 'trop', studentId: s.id, line: line, ids: l.map(function (p) { return p.id; }), msg: 'Payé ' + val + ' F alors que ' + due + ' F étaient dus.' });
+      else if (due > 0 && val >= due && att.length) out.push({ type: 'attente', studentId: s.id, line: line, ids: att.map(function (p) { return p.id; }), msg: 'Déjà payé, mais une déclaration attend encore validation : à rejeter.' });
+    });
+    return out;
+  }
 
   /* ---------- réduction « anciens élèves des cours de vacances » ---------- */
   function vacPrix(classe, mats, settings) {
@@ -389,9 +447,13 @@ var SigmaCore = (function () {
           if (mt <= 0 || mt > 200000) throw new Error('Montant invalide.');
           if (['Wave', 'Orange Money', 'Espèces'].indexOf(p.mode) < 0) throw new Error('Mode de paiement invalide.');
           if (p.mode !== 'Espèces' && clean(p.ref, 40).length < 4) throw new Error('Indique la référence de la transaction (reçue par SMS).');
-          if (st.read('payments').filter(function (x) { return x.studentId === me.id && x.statut === 'a_valider'; }).length >= 5) throw new Error('Tu as déjà 5 paiements en attente de validation.');
-          st.upsert('payments', { id: 'pay-' + st.uuid().replace(/-/g, '').slice(0, 10), studentId: me.id, mois: mois, montant: mt, mode: p.mode, date: today(), ref: clean(p.ref, 40),
-            note: clean(p.note, 120), statut: 'a_valider', declarePar: 'eleve', validePar: '', valideLe: '', createdAt: today() });
+          var allPays = st.read('payments');
+          if (allPays.filter(function (x) { return x.studentId === me.id && x.statut === 'a_valider'; }).length >= 5) throw new Error('Tu as déjà 5 paiements en attente de validation.');
+          var newPay = { id: 'pay-' + st.uuid().replace(/-/g, '').slice(0, 10), studentId: me.id, mois: mois, montant: mt, mode: p.mode, date: today(), ref: clean(p.ref, 40),
+            note: clean(p.note, 120), statut: 'a_valider', declarePar: 'eleve', validePar: '', valideLe: '', createdAt: today() };
+          var pbE = payProblem(allPays, me, newPay, false);
+          if (pbE) throw new Error(pbE.replace('validez-le (ou rejetez-le) au lieu d\'en enregistrer un 2e', "attends la validation de l'admin"));
+          st.upsert('payments', newPay);
           return dataFor(sess);
         }
         case 'addNote': {
@@ -556,6 +618,13 @@ var SigmaCore = (function () {
           }
           if (req.kind === 'payments') {
             if (!merged.statut) merged.statut = 'valide';
+            // Anti-doublon : contrôle seulement à la création (modifier un paiement existant reste possible)
+            if (!cur.id && merged.statut !== 'rejete') {
+              merged.montant = Math.round(+merged.montant || 0);
+              if (merged.montant <= 0) throw new Error('Montant invalide.');
+              var stuP = find('students', merged.studentId); if (!stuP) throw new Error('Élève introuvable.');
+              var pbA = payProblem(st.read('payments'), stuP, merged, false); if (pbA) throw new Error(pbA);
+            }
             if (merged.statut === 'valide' && !merged.validePar) { merged.validePar = sess.nom; merged.valideLe = today(); }
             if (!merged.declarePar) merged.declarePar = 'admin';
           }
@@ -566,6 +635,10 @@ var SigmaCore = (function () {
         }
         case 'validatePay': {
           var pay = find('payments', req.id); if (!pay) throw new Error('Paiement introuvable.');
+          // Une déclaration ne se traite qu'une fois : impossible de valider deux fois le même paiement
+          if (pay.statut === 'valide' || !pay.statut) throw new Error('Ce paiement est déjà validé : rien à refaire.');
+          if (pay.statut === 'rejete') throw new Error('Ce paiement a déjà été rejeté.');
+          if (req.ok) { var pbV = payProblem(st.read('payments'), find('students', pay.studentId), pay, true); if (pbV) throw new Error(pbV); }
           pay.statut = req.ok ? 'valide' : 'rejete'; pay.validePar = sess.nom; pay.valideLe = today();
           if (req.ok && req.montant) pay.montant = Math.round(+req.montant) || pay.montant;
           st.upsert('payments', pay); if (req.ok) onValidated(pay.studentId);
@@ -605,7 +678,7 @@ var SigmaCore = (function () {
     };
   }
 
-  return { addPrice: addPrice, make: make, planInscription: planInscription, dueFor: dueFor, nextMonth: nextMonth, prevMonth: prevMonth, vacPrix: vacPrix, onVacList: onVacList, pubSettings: pubSettings, prix: prix, finance: finance, financeByMonth: financeByMonth, alerts: alerts, sha256: sha256, monthsRange: monthsRange,
+  return { addPrice: addPrice, doublons: doublons, payLine: payLine, lineDue: lineDue, lineTotals: lineTotals, refKey: refKey, make: make, planInscription: planInscription, dueFor: dueFor, nextMonth: nextMonth, prevMonth: prevMonth, vacPrix: vacPrix, onVacList: onVacList, pubSettings: pubSettings, prix: prix, finance: finance, financeByMonth: financeByMonth, alerts: alerts, sha256: sha256, monthsRange: monthsRange,
     isActive: isActive, payOk: payOk, partsOf: partsOf, MATIERES: MATIERES, CATS: CATS, mk: mk, asList: asList, digits: digits };
 })();
 if (typeof module !== 'undefined') module.exports = SigmaCore;

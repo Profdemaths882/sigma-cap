@@ -51,6 +51,7 @@
   /* Frais d'inscription : même montant que la mensualité, payés à l'entrée.
      Ils sont repérés par la mention « [Inscription] » au début de la note du paiement (colonne déjà présente côté serveur). */
   const INSC_TAG = '[Inscription]';
+  const busyPay = new Set(); // validations en cours (empêche le double clic)
   const isInsc = p => p.type === 'inscription' || String(p.note || '').indexOf(INSC_TAG) === 0;
   const payNote = p => isInsc(p) ? String(p.note || '').slice(INSC_TAG.length).trim() : (p.note || '');
   const payLabel = p => isInsc(p) ? "Frais d'inscription" : monthLabel(p.mois);
@@ -514,7 +515,7 @@
         <li><div><b>Saisis ton code de confirmation</b><p>Après validation de ton paiement, l'admin te remet un code : saisis-le dans ton espace et ta place est réservée.</p></div></li>
       </ol>
       ${payTabsHTML()}
-      <p class="small muted" style="margin:-8px 0 22px">Ensuite, chaque mensualité se paie à la fin du mois, au plus tard le ${limitDay()} du mois suivant. Pour octobre : inscrit avant le 15, tu paies le mois entier ; du 15 au 20, la moitié ; après le 20, tu commences en novembre.</p>
+      <p class="small muted" style="margin:-8px 0 22px">Ensuite, chaque mensualité se paie à la fin du mois, au plus tard le ${limitDay()} du mois suivant. Le mois de ton inscription : inscrit avant le 15, tu paies le mois entier ; du 15 au 18, la moitié ; à partir du 19, rien ce mois-là, tu commences le mois suivant.</p>
       <div id="reg-zone">${st.inscriptionsOuvertes ? regFormHTML() : '<div class="infobox">Les inscriptions en ligne sont fermées pour le moment. Contactez-nous par téléphone.</div>'}</div>
       <div class="infobox" style="margin-top:18px">Déjà inscrit ? <a href="#espace"><b>Connecte-toi à ton espace</b></a>. Une question ? Appelez ${st.contacts.map(c => `<b>${esc(c.nom)}</b> au <b class="num">${esc(c.tel)}</b>`).join(' ou ')}.</div>
     </div></section>
@@ -1164,6 +1165,8 @@
       const p = { mois: insc ? months[0] : obj, montant: +$('#d-mt').value || 0, mode: $('#d-mode').value, ref: $('#d-ref').value.trim(), note: insc ? (INSC_TAG + ' ' + note).trim() : note };
       const er = $('#d-err');
       if (p.montant <= 0) { er.textContent = 'Indique le montant payé.'; er.hidden = false; return; }
+      if (leftFor(obj) <= 0) { er.textContent = 'Cette ligne est déjà payée ou déclarée : choisis-en une autre.'; er.hidden = false; return; }
+      if (p.montant > leftFor(obj)) { er.textContent = 'Montant trop élevé : il reste ' + fcfaLong(leftFor(obj)) + '. Pour payer 2 mois, fais 2 déclarations.'; er.hidden = false; return; }
       if (p.mode !== 'Espèces' && p.ref.length < 4) { er.textContent = 'Indique la référence de la transaction (dans le SMS de confirmation).'; er.hidden = false; return; }
       $('#d-save').disabled = true;
       try { applyData(await call('declarePay', { payment: p })); closeModal(); toast('Paiement déclaré : il sera validé par l\'admin.'); renderEleve(); }
@@ -1385,7 +1388,7 @@
         <div style="grid-column:1/-1;display:grid;gap:8px"><span style="font-weight:600;font-size:.9rem">Matières</span><div class="chips" id="s-mats"></div></div>
         <label class="f">Mensualité (FCFA) <span class="h">calculée selon la grille, modifiable</span><input id="s-tarif" type="number" min="0" step="500" value="${s.tarif || 0}"></label>
         <label class="f">Premier mois facturé<select id="s-mois">${schoolMonths().map(m => `<option value="${m}" ${m === (s.moisDebut || startMonth()) ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select></label>
-        <label class="f">Premier mois<select id="s-moitie"><option value="">Mensualité entière</option><option value="oui" ${s.moitie === 'oui' ? 'selected' : ''}>Moitié (arrivé entre le 15 et le 20)</option></select></label>
+        <label class="f">Premier mois<select id="s-moitie"><option value="">Mensualité entière</option><option value="oui" ${s.moitie === 'oui' ? 'selected' : ''}>Moitié (arrivé entre le 15 et le 18)</option></select></label>
         <label class="f">Statut<select id="s-statut">${Object.entries(STATUTS).map(([k, v]) => `<option value="${k}" ${s.statut === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
         <label class="f">${isNew ? 'Mot de passe de son espace' : 'Nouveau mot de passe'} <span class="h">${isNew ? 'obligatoire · à lui communiquer' : (s.hasPwd ? 'laisser vide pour garder l\'actuel' : 'aucun mot de passe pour l\'instant')}</span><input id="s-pw" autocomplete="new-password" placeholder="${isNew ? 'ex. ses 4 derniers chiffres' : ''}"></label>
         <label class="f" style="grid-column:1/-1">Notes internes<textarea id="s-notes" rows="2">${esc(s.notes)}</textarea></label>
@@ -1460,7 +1463,15 @@
     const journal = S.payments.filter(p => p.mois === m).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     const nbPaid = rows.filter(([, x]) => x[1] === 'ok').length;
     const name = id => { const s = S.students.find(x => x.id === id); return s ? fullName(s) + ' · ' + s.classe : 'élève supprimé'; };
-    return `${toVal.length ? `<div class="panel" style="border-color:var(--warn)"><h3>À valider · déclarés par les élèves</h3>
+    const dbl = C.doublons({ payments: S.payments, students: S.students });
+    return `<div class="infobox small"><b>Règle.</b> À l'inscription : frais d'inscription = une mensualité. Mois de l'inscription : inscrit avant le 15 → mois entier ; du 15 au 18 → moitié ; à partir du 19 → rien, il commence le mois suivant.
+        <br><b>Pas de doublon :</b> si l'élève a <b>déclaré</b> son paiement, validez-le dans « À valider ». « Encaisser » ne sert qu'à l'argent reçu en main propre et non déclaré. L'appli refuse tout 2e paiement pour la même ligne.</div>
+      ${dbl.length ? `<div class="panel" style="border-color:var(--bad)"><h3>Doublons à corriger (${dbl.length})</h3>
+        <p class="small muted">Ces paiements sont enregistrés en double. Gardez-en un, supprimez (ou rejetez) les autres.</p>
+        ${dbl.map(g => `<div style="margin-top:10px"><p><b>${g.studentId ? esc(name(g.studentId)) + ' · ' + (g.line === 'insc' ? "Frais d'inscription" : monthLabel(g.line)) : 'Référence ' + esc(g.ref)}</b> · <span class="small">${esc(g.msg)}</span></p>
+          <div class="tbl-wrap"><table><tbody>${g.ids.map(id => S.payments.find(p => p.id === id)).filter(Boolean).map(p => { const [l, c] = PAY_ST[p.statut] || PAY_ST.valide; return `<tr><td>${esc(dateLabel(p.date))}</td><td>${esc(name(p.studentId))}<span class="sub">${payLabel(p)}</span></td><td>${esc(p.mode)}${p.ref ? `<span class="sub num">${esc(p.ref)}</span>` : ''}</td><td class="n">${fcfa(p.montant)}</td><td><span class="pill ${c}">${l}</span></td>
+            <td><div class="row-actions">${p.statut === 'a_valider' ? `<button class="btn sm danger" data-act="rej-pay" data-id="${esc(p.id)}">Rejeter</button>` : `<button class="btn sm danger" data-act="del-payment" data-id="${esc(p.id)}">Supprimer</button>`}</div></td></tr>`; }).join('')}</tbody></table></div></div>`).join('')}</div>` : ''}
+      ${toVal.length ? `<div class="panel" style="border-color:var(--warn)"><h3>À valider · déclarés par les élèves</h3>
         <p class="small muted">Vérifiez la référence dans votre historique Wave / Orange Money, ou que vous avez bien reçu les espèces.</p>
         <div class="tbl-wrap"><table><thead><tr><th>Déclaré le</th><th>Élève</th><th>Objet</th><th>Mode</th><th>Référence</th><th class="n">Montant</th><th></th></tr></thead><tbody>
         ${toVal.map(p => `<tr><td>${esc(dateLabel(p.date))}</td><td><b>${esc(name(p.studentId))}</b>${payNote(p) ? `<span class="sub">${esc(payNote(p))}</span>` : ''}</td><td>${payLabel(p)}</td><td>${esc(p.mode)}</td><td class="num"><b>${esc(p.ref) || '—'}</b></td><td class="n">${fcfa(p.montant)}</td>
@@ -1510,13 +1521,23 @@
       $('#p-montant').value = Math.max(0, dueFor(s, m) - paidFor(s.id, m)) || dueFor(s, m);
       $('#p-info').textContent = `Mensualité ${fcfaLong(dueFor(s, m))}${dueFor(s, m) !== s.tarif ? ' (moitié du mois)' : ''} · à payer avant le ${dateLabel(deadline(s, m))} · déjà validé pour ${monthLabel(m)} : ${fcfaLong(paidFor(s.id, m))}`;
     };
-    const fill = () => { const s = S.students.find(x => x.id === $('#p-st').value); $('#p-mois').value = firstUnpaid(s); fillAmt(); };
+    const fill = () => {
+      const s = S.students.find(x => x.id === $('#p-st').value); $('#p-mois').value = firstUnpaid(s); fillAmt();
+      const pend = S.payments.filter(p => p.studentId === s.id && p.statut === 'a_valider'), e = $('#p-err');
+      if (pend.length) { e.textContent = `${s.prenom} a déjà déclaré : ${pend.map(payLabel).join(', ')}. Validez dans « À valider » au lieu d'encaisser une 2e fois.`; e.hidden = false; } else e.hidden = true;
+    };
     $('#p-st').addEventListener('change', fill); $('#p-mois').addEventListener('change', fillAmt); fill();
     $('#p-save').addEventListener('click', async () => {
       const s = S.students.find(x => x.id === $('#p-st').value); const before = s.statut;
       const note = $('#p-note').value.trim(), insc = $('#p-mois').value === 'insc';
       const p = { id: uid('pay'), studentId: s.id, mois: insc ? maxMonth(s.moisDebut || startMonth(), startMonth()) : $('#p-mois').value, montant: +$('#p-montant').value || 0, mode: $('#p-mode').value, date: $('#p-date').value || today(), ref: $('#p-mode').value === 'Espèces' ? '' : note, note: insc ? (INSC_TAG + ' ' + note).trim() : note, statut: 'valide', declarePar: 'admin', createdAt: today() };
       if (p.montant <= 0) { const e = $('#p-err'); e.textContent = 'Indiquez un montant supérieur à 0.'; e.hidden = false; return; }
+      const line = insc ? 'insc' : p.mois, dueL = C.lineDue(s, line), tl = C.lineTotals(S.payments, s.id, line);
+      const stop = msg => { const e = $('#p-err'); e.textContent = msg; e.hidden = false; };
+      if (dueL <= 0) return stop("Rien à payer pour cette ligne (inscription à partir du 19) : choisissez le mois suivant.");
+      if (tl.attente > 0) return stop(`${s.prenom} a déjà déclaré ce paiement : validez-le dans « À valider », ne l'encaissez pas une 2e fois.`);
+      if (tl.valide >= dueL) return stop((insc ? "Les frais d'inscription sont déjà payés." : 'Ce mois est déjà payé.') + ' Choisissez une autre ligne.');
+      if (tl.valide + p.montant > dueL) return stop(`Montant trop élevé : il reste ${fcfaLong(dueL - tl.valide)}. Pour plusieurs mois, un encaissement par mois.`);
       $('#p-save').disabled = true;
       const r = await mutate('save', { kind: 'payments', item: p }, 'Paiement enregistré');
       if (!r) { $('#p-save').disabled = false; return; }
@@ -1869,9 +1890,13 @@
       case 'pay': closeModal(); payModal(id); break;
       case 'val-pay': case 'rej-pay': {
         const p = S.payments.find(x => x.id === id); const s = p && S.students.find(x => x.id === p.studentId); const before = s && s.statut;
-        el.disabled = true;
-        if (await mutate('validatePay', { id, ok: a === 'val-pay' }, a === 'val-pay' ? 'Paiement validé' : 'Paiement rejeté')) { renderAdmin(); if (a === 'val-pay' && s) codeModalIfNew(s.id, before); }
-        else el.disabled = false;
+        // Un paiement ne se valide qu'une fois : double clic et 2e validation sont ignorés
+        if (!p || p.statut !== 'a_valider') { toast('Ce paiement est déjà traité.'); break; }
+        if (busyPay.has(id)) break; busyPay.add(id);
+        const ra = el.closest('.row-actions'); (ra ? ra.querySelectorAll('button') : [el]).forEach(b => { b.disabled = true; });
+        const okV = await mutate('validatePay', { id, ok: a === 'val-pay' }, a === 'val-pay' ? 'Paiement validé' : 'Paiement rejeté');
+        busyPay.delete(id); renderAdmin();
+        if (okV && a === 'val-pay' && s) codeModalIfNew(s.id, before);
         break;
       }
       case 'receipt': receiptModal(id); break;
