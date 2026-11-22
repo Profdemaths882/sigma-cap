@@ -1,9 +1,9 @@
 // ============================================================
 //  SIGMA CAP — configuration
-//  Collez ici l'URL de votre Apps Script (se termine par /exec).
+//  Serveur : le VPS sigmacap.racineprofdemaths.com (Google Apps Script n'est plus utilisé).
 //  Laissez vide pour faire tourner l'application en mode démo
 //  (données gardées seulement dans ce navigateur).
 // ============================================================
 window.SIGMA_CONFIG = {
-  API_URL: "https://script.google.com/macros/s/AKfycbwIK7P2Epeff5zAPJ6mOnMo13jKDtIkdUeXeFQMQbULEtgxqjXLKad5WDlEqzu7r_oe/exec"
+  API_URL: "https://sigmacap.racineprofdemaths.com/api", SITE_URL: "https://sigmacap.racineprofdemaths.com/"
 };
