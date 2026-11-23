@@ -89,9 +89,18 @@ var SigmaCore = (function () {
   var INSC_TAG = '[Inscription]';
   function isInscPay(p) { return p.type === 'inscription' || String(p.note || '').indexOf(INSC_TAG) === 0; }
   function payLine(p) { return isInscPay(p) ? 'insc' : p.mois; }
-  function lineDue(s, line) {
+  /* Frais d'inscription dus = la mensualité, SAUF pour une inscription déjà payée avant la nouvelle grille (9 nov. 2026) :
+     elle a été payée à l'ancien prix et compte comme réglée (pas de complément à demander). */
+  var GRILLE_DATE = '2026-11-09';
+  function inscDue(s, pays) {
     if (!s) return 0;
-    if (line === 'insc') return +s.tarif || 0;
+    var t = +s.tarif || 0; if (+s.inscFrais > 0) return +s.inscFrais;
+    var old = (pays || []).filter(function (p) { return p.studentId === s.id && isInscPay(p) && (!p.statut || p.statut === 'valide') && String(p.date || '') < GRILLE_DATE; });
+    return old.length ? Math.min(t, sum(old, function (p) { return p.montant; })) : t;
+  }
+  function lineDue(s, line, pays) {
+    if (!s) return 0;
+    if (line === 'insc') return inscDue(s, pays);
     if (s.moisDebut && line < s.moisDebut) return 0;
     return dueFor(s, line);
   }
@@ -109,7 +118,7 @@ var SigmaCore = (function () {
   function lineName(line) { return line === 'insc' ? "les frais d'inscription" : 'ce mois'; }
   // Contrôle commun (déclaration de l'élève, encaissement, validation) : renvoie un message d'erreur ou ''
   function payProblem(pays, s, p, forValidation) {
-    var line = payLine(p), due = lineDue(s, line), t = lineTotals(pays, p.studentId, line, p.id), m = +p.montant || 0;
+    var line = payLine(p), due = lineDue(s, line, pays), t = lineTotals(pays, p.studentId, line, p.id), m = +p.montant || 0;
     if (!forValidation && refTaken(pays, p)) return 'Cette référence de transaction est déjà enregistrée : ce paiement existe déjà.';
     if (due <= 0) return line === 'insc' ? "Pas de frais d'inscription à payer." : "Rien à payer pour ce mois (inscription à partir du 19) : c'est le mois suivant.";
     if (t.valide >= due) return (line === 'insc' ? "Les frais d'inscription sont déjà payés" : 'Ce mois est déjà payé') + (forValidation ? " : cette déclaration est un doublon, rejetez-la." : '.');
@@ -132,7 +141,7 @@ var SigmaCore = (function () {
     pays.forEach(function (p) { var key = p.studentId + '|' + payLine(p); (byL[key] = byL[key] || []).push(p); });
     Object.keys(byL).forEach(function (key) {
       var l = byL[key], s = studs[l[0].studentId]; if (!s) return;
-      var line = payLine(l[0]), due = lineDue(s, line);
+      var line = payLine(l[0]), due = lineDue(s, line, d.payments);
       var val = sum(l.filter(function (p) { return !p.statut || p.statut === 'valide'; }), function (p) { return p.montant; });
       var att = l.filter(function (p) { return p.statut === 'a_valider'; });
       if (val > due && l.length > 1) out.push({ type: 'trop', studentId: s.id, line: line, ids: l.map(function (p) { return p.id; }), msg: 'Payé ' + val + ' F alors que ' + due + ' F étaient dus.' });
@@ -678,7 +687,7 @@ var SigmaCore = (function () {
     };
   }
 
-  return { addPrice: addPrice, doublons: doublons, payLine: payLine, lineDue: lineDue, lineTotals: lineTotals, refKey: refKey, make: make, planInscription: planInscription, dueFor: dueFor, nextMonth: nextMonth, prevMonth: prevMonth, vacPrix: vacPrix, onVacList: onVacList, pubSettings: pubSettings, prix: prix, finance: finance, financeByMonth: financeByMonth, alerts: alerts, sha256: sha256, monthsRange: monthsRange,
+  return { addPrice: addPrice, doublons: doublons, payLine: payLine, lineDue: lineDue, inscDue: inscDue, lineTotals: lineTotals, refKey: refKey, make: make, planInscription: planInscription, dueFor: dueFor, nextMonth: nextMonth, prevMonth: prevMonth, vacPrix: vacPrix, onVacList: onVacList, pubSettings: pubSettings, prix: prix, finance: finance, financeByMonth: financeByMonth, alerts: alerts, sha256: sha256, monthsRange: monthsRange,
     isActive: isActive, payOk: payOk, partsOf: partsOf, MATIERES: MATIERES, CATS: CATS, mk: mk, asList: asList, digits: digits };
 })();
 if (typeof module !== 'undefined') module.exports = SigmaCore;

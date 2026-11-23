@@ -284,6 +284,7 @@
   const paidFor = (sid, mois, pays) => paysOf(sid, pays).filter(p => payOk(p) && !isInsc(p) && p.mois === mois).reduce((s, p) => s + p.montant, 0);
   const pendingFor = (sid, mois, pays) => paysOf(sid, pays).filter(p => p.statut === 'a_valider' && !isInsc(p) && p.mois === mois).reduce((s, p) => s + p.montant, 0);
   const inscPaid = (sid, pays) => paysOf(sid, pays).filter(p => payOk(p) && isInsc(p)).reduce((s, p) => s + p.montant, 0);
+  const inscDue = (st, pays) => C.inscDue(st, pays || S.payments);
   const inscPending = (sid, pays) => paysOf(sid, pays).filter(p => p.statut === 'a_valider' && isInsc(p)).reduce((s, p) => s + p.montant, 0);
   /* Échéance : la mensualité du mois M se paie à la fin du mois, au plus tard le J du mois suivant (J = 5 par défaut, réglable).
      Montant du premier mois : voir C.planInscription (mois entier, moitié ou départ le mois suivant). */
@@ -298,7 +299,7 @@
     return monthsRange(from, last < fin ? last : fin);
   }
   function balance(st, pays) {
-    const months = dueMonths(st); const inscDu = st.statut === 'abandon' ? 0 : st.tarif;
+    const months = dueMonths(st); const inscDu = st.statut === 'abandon' ? 0 : inscDue(st, pays);
     const du = months.reduce((x, m) => x + dueFor(st, m), 0);
     const paye = paysOf(st.id, pays).filter(p => payOk(p) && !isInsc(p)).reduce((s, p) => s + p.montant, 0);
     const t = today();
@@ -315,8 +316,8 @@
     return [(p > 0 ? 'Partiel · ' : '') + 'À payer avant le ' + dateLabel(lim), 'warn', p];
   }
   function inscState(st, pays) {
-    const p = inscPaid(st.id, pays);
-    if (p >= st.tarif && st.tarif > 0) return ['Payé', 'ok', p];
+    const p = inscPaid(st.id, pays), di = inscDue(st, pays);
+    if (p >= di && di > 0) return ['Payé', 'ok', p];
     if (inscPending(st.id, pays) > 0) return ['En validation', 'warn', p];
     return [p > 0 ? 'Partiel' : 'À payer à l\'entrée', 'bad', p];
   }
@@ -779,7 +780,7 @@
         ${suiviEleveHTML(me)}
         <div class="panel"><div class="toolbar"><h3 class="grow">Mes mensualités</h3><button class="btn primary sm" data-act="declare">Déclarer un paiement</button></div>
           <div class="tbl-wrap"><table><thead><tr><th>Échéance</th><th class="n">Payé</th><th>État</th></tr></thead><tbody>
-          ${(() => { const [l, c, p] = inscState(me); return `<tr><td><b>Frais d'inscription</b></td><td class="n">${fcfa(p)}<span class="sub">sur ${fcfa(me.tarif)}</span></td><td><span class="pill ${c}">${l}</span></td></tr>`; })()}
+          ${(() => { const [l, c, p] = inscState(me); return `<tr><td><b>Frais d'inscription</b></td><td class="n">${fcfa(p)}<span class="sub">sur ${fcfa(inscDue(me))}</span></td><td><span class="pill ${c}">${l}</span></td></tr>`; })()}
           ${months.map(m => { const [l, c, p] = monthState(me, m); return `<tr><td>${monthLabel(m)}</td><td class="n">${fcfa(p)}<span class="sub">sur ${fcfa(dueFor(me, m))}${me.moitie === 'oui' && m === me.moisDebut ? ' · ½ mois' : ''}</span></td><td><span class="pill ${c}">${l}</span></td></tr>`; }).join('')}
           </tbody></table></div></div>
         <div class="panel"><h3>Mes paiements déclarés</h3>${hist.length ? `<div class="tbl-wrap"><table><thead><tr><th>Objet</th><th>Mode</th><th class="n">Montant</th><th>État</th></tr></thead><tbody>${hist.map(p => { const [l, c] = PAY_ST[p.statut] || PAY_ST.valide; return `<tr><td>${payLabel(p)}<span class="sub">le ${esc(dateLabel(p.date))}</span></td><td>${esc(p.mode)}${p.ref ? `<span class="sub num">${esc(p.ref)}</span>` : ''}</td><td class="n">${fcfa(p.montant)}</td><td><span class="pill ${c}">${l}</span></td></tr>`; }).join('')}</tbody></table></div>` : '<p class="muted">Aucun paiement pour l\'instant.</p>'}</div>
@@ -1146,7 +1147,7 @@
   function declareModal() {
     const me = S.me;
     const months = monthsRange(maxMonth(me.moisDebut || startMonth(), startMonth()), S.settings.finMois || '2027-07');
-    const inscLeft = Math.max(0, me.tarif - inscPaid(me.id) - inscPending(me.id));
+    const inscLeft = Math.max(0, inscDue(me) - inscPaid(me.id) - inscPending(me.id));
     const first = inscLeft > 0 ? 'insc' : (months.find(m => paidFor(me.id, m) + pendingFor(me.id, m) < dueFor(me, m)) || months[0]);
     const leftFor = v => v === 'insc' ? inscLeft : Math.max(0, dueFor(me, v) - paidFor(me.id, v) - pendingFor(me.id, v));
     openModal('Déclarer un paiement', `<form class="grid2" novalidate>
@@ -1494,7 +1495,7 @@
         <tbody>${rows.map(([s, [l, c, p]]) => `<tr>
           <td><b>${esc(fullName(s))}</b><span class="sub num">${esc(s.telParent)}</span></td><td>${esc(s.classe)}</td>
           <td class="n">${fcfa(dueFor(s, m))}${dueFor(s, m) !== s.tarif ? '<span class="sub">½ mois</span>' : ''}</td><td class="n">${fcfa(p)}</td><td class="n">${fcfa(Math.max(0, dueFor(s, m) - p))}</td>
-          <td><span class="pill ${c}">${l}</span>${inscPaid(s.id) < s.tarif ? '<span class="sub">inscription non réglée</span>' : ''}</td>
+          <td><span class="pill ${c}">${l}</span>${inscPaid(s.id) < inscDue(s) ? '<span class="sub">inscription non réglée</span>' : ''}</td>
           <td><div class="row-actions">${c !== 'ok' ? `<button class="btn sm primary" data-act="pay" data-id="${esc(s.id)}">Encaisser</button>${waLink(s, m, dueFor(s, m) - p)}<button class="btn sm" data-act="avis" data-id="${esc(s.id)}">Message</button>` : ''}</div></td></tr>`).join('')}</tbody></table></div>`
         : '<div class="tbl-wrap"><p class="empty-state">Aucun élève inscrit pour ce mois.</p></div>'}
       <div class="panel"><h3>Journal · ${monthLabel(m)}</h3>
@@ -1505,7 +1506,7 @@
     const opts = S.students.filter(s => s.statut !== 'abandon').sort((a, b) => a.nom.localeCompare(b.nom));
     if (!opts.length) { toast('Inscrivez d\'abord un élève'); return; }
     const st = (studentId && S.students.find(s => s.id === studentId)) || opts[0];
-    const firstUnpaid = s => { if (inscPaid(s.id) < s.tarif) return 'insc'; const ms = monthsRange(maxMonth(s.moisDebut || startMonth(), startMonth()), S.settings.finMois); return ms.find(m => paidFor(s.id, m) < dueFor(s, m)) || S.payMonth || ms[0]; };
+    const firstUnpaid = s => { if (inscPaid(s.id) < inscDue(s)) return 'insc'; const ms = monthsRange(maxMonth(s.moisDebut || startMonth(), startMonth()), S.settings.finMois); return ms.find(m => paidFor(s.id, m) < dueFor(s, m)) || S.payMonth || ms[0]; };
     openModal('Encaisser un paiement', `<form class="grid2" novalidate>
         <label class="f" style="grid-column:1/-1">Élève<select id="p-st">${opts.map(s => `<option value="${esc(s.id)}" ${s.id === st.id ? 'selected' : ''}>${esc(s.nom.toUpperCase() + ' ' + s.prenom)} · ${esc(s.classe)}${s.statut === 'attente' ? ' (sans paiement)' : ''}</option>`).join('')}</select></label>
         <label class="f">Objet<select id="p-mois"><option value="insc">Frais d'inscription</option>${schoolMonths().map(m => `<option value="${m}">Mensualité · ${monthLabel(m)}</option>`).join('')}</select></label>
@@ -1517,7 +1518,7 @@
       `<button class="btn" data-act="close">Annuler</button><button class="btn primary" id="p-save">Enregistrer · paiement validé</button>`);
     const fillAmt = () => {
       const s = S.students.find(x => x.id === $('#p-st').value); const m = $('#p-mois').value;
-      if (m === 'insc') { $('#p-montant').value = Math.max(0, s.tarif - inscPaid(s.id)) || s.tarif; $('#p-info').textContent = `Frais d'inscription ${fcfaLong(s.tarif)} (même montant que la mensualité) · déjà validé : ${fcfaLong(inscPaid(s.id))}`; return; }
+      if (m === 'insc') { $('#p-montant').value = Math.max(0, inscDue(s) - inscPaid(s.id)) || inscDue(s); $('#p-info').textContent = `Frais d'inscription ${fcfaLong(inscDue(s))} (même montant que la mensualité) · déjà validé : ${fcfaLong(inscPaid(s.id))}`; return; }
       $('#p-montant').value = Math.max(0, dueFor(s, m) - paidFor(s.id, m)) || dueFor(s, m);
       $('#p-info').textContent = `Mensualité ${fcfaLong(dueFor(s, m))}${dueFor(s, m) !== s.tarif ? ' (moitié du mois)' : ''} · à payer avant le ${dateLabel(deadline(s, m))} · déjà validé pour ${monthLabel(m)} : ${fcfaLong(paidFor(s.id, m))}`;
     };
@@ -1532,7 +1533,7 @@
       const note = $('#p-note').value.trim(), insc = $('#p-mois').value === 'insc';
       const p = { id: uid('pay'), studentId: s.id, mois: insc ? maxMonth(s.moisDebut || startMonth(), startMonth()) : $('#p-mois').value, montant: +$('#p-montant').value || 0, mode: $('#p-mode').value, date: $('#p-date').value || today(), ref: $('#p-mode').value === 'Espèces' ? '' : note, note: insc ? (INSC_TAG + ' ' + note).trim() : note, statut: 'valide', declarePar: 'admin', createdAt: today() };
       if (p.montant <= 0) { const e = $('#p-err'); e.textContent = 'Indiquez un montant supérieur à 0.'; e.hidden = false; return; }
-      const line = insc ? 'insc' : p.mois, dueL = C.lineDue(s, line), tl = C.lineTotals(S.payments, s.id, line);
+      const line = insc ? 'insc' : p.mois, dueL = C.lineDue(s, line, S.payments), tl = C.lineTotals(S.payments, s.id, line);
       const stop = msg => { const e = $('#p-err'); e.textContent = msg; e.hidden = false; };
       if (dueL <= 0) return stop("Rien à payer pour cette ligne (inscription à partir du 19) : choisissez le mois suivant.");
       if (tl.attente > 0) return stop(`${s.prenom} a déjà déclaré ce paiement : validez-le dans « À valider », ne l'encaissez pas une 2e fois.`);
