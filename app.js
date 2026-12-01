@@ -1458,7 +1458,7 @@
     const m = S.payMonth || (months.includes(curMonth()) ? curMonth() : months[0]);
     S.payMonth = m;
     const toVal = S.payments.filter(p => p.statut === 'a_valider').sort((a, b) => (a.date || '').localeCompare(b.date || ''));
-    const list = S.students.filter(s => isActive(s) && (s.moisDebut || startMonth()) <= m).sort((a, b) => a.classe.localeCompare(b.classe) || a.nom.localeCompare(b.nom));
+    const list = S.students.filter(s => s.statut !== 'abandon' && (s.moisDebut || startMonth()) <= m) // élèves sans aucun paiement compris.sort((a, b) => a.classe.localeCompare(b.classe) || a.nom.localeCompare(b.nom));
     const rows = list.map(s => [s, monthState(s, m)]);
     const att = list.reduce((a, s) => a + dueFor(s, m), 0), enc = rows.reduce((a, [, x]) => a + x[2], 0);
     const paysM = S.payments.filter(p => payOk(p) && p.mois === m), totM = paysM.reduce((a, p) => a + p.montant, 0), inscM = paysM.filter(isInsc).reduce((a, p) => a + p.montant, 0);
