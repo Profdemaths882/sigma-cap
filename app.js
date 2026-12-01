@@ -1388,6 +1388,7 @@
         <div class="grid3" style="grid-column:1/-1"><label class="f">Note Maths<input id="s-nM" inputmode="decimal" value="${esc(String(s.notesMaths || '').replace('.', ','))}"></label><label class="f">Note PC<input id="s-nP" inputmode="decimal" value="${esc(String(s.notesPC || '').replace('.', ','))}"></label><label class="f">Note SVT<input id="s-nS" inputmode="decimal" value="${esc(String(s.notesSVT || '').replace('.', ','))}"></label></div>
         <div style="grid-column:1/-1;display:grid;gap:8px"><span style="font-weight:600;font-size:.9rem">Matières</span><div class="chips" id="s-mats"></div></div>
         <label class="f">Mensualité (FCFA) <span class="h">calculée selon la grille, modifiable</span><input id="s-tarif" type="number" min="0" step="500" value="${s.tarif || 0}"></label>
+        <label class="f">Frais d'inscription (FCFA) <span class="h">vide = même montant que la mensualité · à remplir en cas de remise</span><input id="s-insc" type="number" min="0" step="500" value="${+s.inscFrais > 0 ? s.inscFrais : ''}" placeholder="= mensualité"></label>
         <label class="f">Premier mois facturé<select id="s-mois">${schoolMonths().map(m => `<option value="${m}" ${m === (s.moisDebut || startMonth()) ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select></label>
         <label class="f">Premier mois<select id="s-moitie"><option value="">Mensualité entière</option><option value="oui" ${s.moitie === 'oui' ? 'selected' : ''}>Moitié (arrivé entre le 15 et le 18)</option></select></label>
         <label class="f">Statut<select id="s-statut">${Object.entries(STATUTS).map(([k, v]) => `<option value="${k}" ${s.statut === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
@@ -1419,7 +1420,7 @@
       const v = i => $(i).value.trim();
       const n = x => x.replace(',', '.');
       Object.assign(s, { prenom: v('#s-prenom'), nom: v('#s-nom'), sexe: v('#s-sexe'), classe: v('#s-classe'), etablissement: v('#s-etab'), telEleve: v('#s-tel'), parentNom: v('#s-pnom'), telParent: v('#s-ptel'),
-        notesMaths: n(v('#s-nM')), notesPC: n(v('#s-nP')), notesSVT: n(v('#s-nS')), matieres: $$('#s-mats input:checked').map(i => i.value), tarif: +v('#s-tarif') || 0, moisDebut: v('#s-mois'), moitie: $('#s-moitie').value, statut: v('#s-statut'), notes: v('#s-notes') });
+        notesMaths: n(v('#s-nM')), notesPC: n(v('#s-nP')), notesSVT: n(v('#s-nS')), matieres: $$('#s-mats input:checked').map(i => i.value), tarif: +v('#s-tarif') || 0, inscFrais: +v('#s-insc') || 0, moisDebut: v('#s-mois'), moitie: $('#s-moitie').value, statut: v('#s-statut'), notes: v('#s-notes') });
       const pw = v('#s-pw'); const er = $('#s-err');
       if (!s.prenom || !s.nom || !s.matieres.length) { er.textContent = 'Indiquez le prénom, le nom et au moins une matière.'; er.hidden = false; return; }
       if (isNew && !pw) { er.textContent = "Donnez un mot de passe à l'élève : sans mot de passe, il ne peut pas se connecter."; er.hidden = false; return; }
